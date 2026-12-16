@@ -61,9 +61,12 @@ conforme as entradas:
 | `runtime` | — | obrigatório quando há comando; só `python-uv` (setup-uv + `uv sync --locked`) |
 | `uv-version` | `0.8.22` | versão do uv |
 
-As versões das ferramentas ficam no template: o oasdiff vem da imagem que a `oasdiff-action` fixada constrói, e o
-Schemathesis vai na entrada `version` da `schemathesis/action`. As actions do oasdiff rodam com `review: false`:
-nenhuma spec sai do CI e nenhum comentário é postado.
+As actions entram pela tag de versão maior que o publicador mantém: `actions/checkout@v7`,
+`oasdiff/oasdiff-action/*@v0` e `schemathesis/action@v3`. A `astral-sh/setup-uv` não publica tag maior desde a v8 e
+entra pela tag imutável `@v10.4.2`, como o publicador recomenda. O Schemathesis e o uv ficam fixados nas entradas
+(`version` da `schemathesis/action` e `uv-version`). O oasdiff não tem entrada de versão: vem da imagem que a
+`oasdiff-action` constrói, e acompanha a tag `v0`. As actions do oasdiff rodam com `review: false`, então nenhuma
+spec sai do CI e nenhum comentário é postado.
 
 ```yaml
 on: { pull_request: {} }
