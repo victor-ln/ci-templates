@@ -37,10 +37,10 @@ jobs:
           echo "name=${GITOPS_REPO#*/}" >> "$GITHUB_OUTPUT"
 
       - name: Generate GitHub App token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        uses: actions/create-github-app-token@v3
         id: token
         with:
-          client-id: ${{ inputs.app_id }}
+          app-id: ${{ inputs.app_id }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ steps.repo.outputs.owner }}
           repositories: ${{ steps.repo.outputs.name }}

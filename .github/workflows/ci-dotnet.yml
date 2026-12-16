@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: victor-ln/ci-templates/actions/dotnet/test@ab21674842ed50961587b07349dc320e6f08163e
+      - uses: actions/checkout@v7
+      - uses: victor-ln/ci-templates/actions/dotnet/test@v2
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
           solution: ${{ inputs.solution }}
@@ -29,8 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: victor-ln/ci-templates/actions/dotnet/format@ab21674842ed50961587b07349dc320e6f08163e
+      - uses: actions/checkout@v7
+      - uses: victor-ln/ci-templates/actions/dotnet/format@v2
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
           solution: ${{ inputs.solution }}
@@ -39,8 +39,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: victor-ln/ci-templates/actions/docker/build@ab21674842ed50961587b07349dc320e6f08163e
+      - uses: actions/checkout@v7
+      - uses: victor-ln/ci-templates/actions/docker/build@v2
         with:
           dockerfile: ${{ inputs.dockerfile }}
           build_args: ${{ inputs.build_args }}

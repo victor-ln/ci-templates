@@ -23,7 +23,8 @@ actions/                  # composite actions — PASTAS reais por stack
   dotnet/{test,format}/   node/{lint,test}/   python/{lint,test}/   docker/build/
 ```
 
-Toda action de terceiro é fixada pelo SHA do commit, e todo job tem `timeout-minutes`.
+As actions de terceiros são referenciadas pela tag de versão maior que o publicador mantém (ex.: `actions/checkout@v7`)
+e as composite actions deste repo, pela tag `v2`. Todo job tem `timeout-minutes`.
 
 ## Gates de qualidade (PR) — por stack
 
@@ -63,13 +64,13 @@ nem precisa de secret.
 ```yaml
 jobs:
   ci:
-    uses: victor-ln/ci-templates/.github/workflows/ci-python.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/ci-python.yml@v2
 ```
 
 ```yaml
 jobs:
   ci:
-    uses: victor-ln/ci-templates/.github/workflows/ci-node.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/ci-node.yml@v2
     with: { run_tests: false, build_args: "VITE_API_URL=https://api.example.test" }
 ```
 
@@ -92,13 +93,13 @@ jobs:
   release:
     if: github.event_name == 'push'
     permissions: { contents: write }
-    uses: victor-ln/ci-templates/.github/workflows/release.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/release.yml@v2
 
   build-image:
     needs: release
     if: needs.release.outputs.published == 'true'
     permissions: { contents: read }
-    uses: victor-ln/ci-templates/.github/workflows/build-push.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/build-push.yml@v2
     with:
       project: <namespace>
       app: <app>
@@ -111,7 +112,7 @@ jobs:
   deploy-dev:
     needs: [release, build-image]
     permissions: {}
-    uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@v2
     with:
       project: <project>
       app: <app>
@@ -125,7 +126,7 @@ jobs:
   promote:
     if: github.event_name == 'workflow_dispatch'
     permissions: {}
-    uses: victor-ln/ci-templates/.github/workflows/promote.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/promote.yml@v2
     with: { project: <namespace>, app: <app>, version: "${{ inputs.version }}" }
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USER }}
@@ -134,7 +135,7 @@ jobs:
   deploy-prod:
     needs: promote
     permissions: {}
-    uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@<sha>
+    uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@v2
     with:
       project: <project>
       app: <app>
@@ -150,5 +151,7 @@ Os segredos vão por nome, não por `secrets: inherit`: cada workflow recebe só
 
 ## Versionamento
 
-Os chamadores fixam o workflow pelo SHA de um commit da `main` (`@<sha>`). A tag `v1` continua no contrato
-antigo (tokens pessoais) e não é movida.
+Os chamadores usam a tag de versão maior: `@v2` é o contrato atual (`GITHUB_TOKEN` no release e GitHub App no
+bump). A `v2` anda para a frente a cada mudança compatível, e quem chama recebe a mudança sem editar nada; mudança
+que quebra quem chama sai numa tag maior nova. Os `ci-*.yml` também chamam as composite actions deste repo por
+`@v2`. A `v1` fica no contrato antigo (tokens pessoais) e não é movida.
