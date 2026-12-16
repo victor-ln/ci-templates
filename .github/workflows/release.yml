@@ -1,8 +1,5 @@
 name: Release
 
-# Roda semantic-release no repo CHAMADOR e cria a tag vX.Y.Z.
-# O .releaserc é PADRONIZADO aqui (escrito no workspace antes de rodar) — nenhum app
-# precisa carregar o seu. Use o input `release_branches` para ajustar a branch de release.
 on:
   workflow_call:
     inputs:
@@ -10,46 +7,63 @@ on:
         description: 'JSON array de branches de release (default: ["main"])'
         type: string
         default: '["main"]'
-    secrets:
-      SEMANTIC_RELEASE_TOKEN:
-        description: "PAT de usuário (não GITHUB_TOKEN) para a tag disparar workflows"
-        required: true
+    outputs:
+      published:
+        description: "true quando uma versão nova foi publicada"
+        value: ${{ jobs.release.outputs.published }}
+      version:
+        description: "Versão publicada (X.Y.Z), vazia quando não houve release"
+        value: ${{ jobs.release.outputs.version }}
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.semantic.outputs.version != '' }}
+      version: ${{ steps.semantic.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          token: ${{ secrets.SEMANTIC_RELEASE_TOKEN }}
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
-      - name: Escrever .releaserc padrão (Datawake)
+          node-version: "24"
+      - name: Write default .releaserc
         env:
           RELEASE_BRANCHES: ${{ inputs.release_branches }}
         run: |
           set -euo pipefail
-          cat > .releaserc.json <<EOF
-          {
-            "branches": ${RELEASE_BRANCHES},
-            "tagFormat": "v\${version}",
-            "plugins": [
-              ["@semantic-release/commit-analyzer", { "preset": "conventionalcommits" }],
-              ["@semantic-release/release-notes-generator", { "preset": "conventionalcommits" }],
-              "@semantic-release/github"
+          jq -n --argjson branches "$RELEASE_BRANCHES" '{
+            branches: $branches,
+            tagFormat: "v${version}",
+            plugins: [
+              ["@semantic-release/commit-analyzer", {preset: "conventionalcommits"}],
+              ["@semantic-release/release-notes-generator", {preset: "conventionalcommits"}],
+              ["@semantic-release/github", {
+                successComment: false,
+                failComment: false,
+                failTitle: false,
+                labels: false,
+                releasedLabels: false
+              }],
+              ["@semantic-release/exec", {
+                successCmd: "echo \"version=${nextRelease.version}\" >> \"$GITHUB_OUTPUT\""
+              }]
             ]
-          }
-          EOF
-      - name: semantic-release
+          }' > .releaserc.json
+          cat .releaserc.json
+      - name: Run semantic-release
+        id: semantic
         env:
-          GITHUB_TOKEN: ${{ secrets.SEMANTIC_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          npm install --no-save \
-            semantic-release \
-            @semantic-release/commit-analyzer \
-            @semantic-release/release-notes-generator \
-            @semantic-release/github \
-            conventional-changelog-conventionalcommits
+          set -euo pipefail
+          npm install --no-save --no-audit --no-fund \
+            semantic-release@25.0.9 \
+            @semantic-release/exec@7.1.0 \
+            conventional-changelog-conventionalcommits@9.3.1
           npx semantic-release

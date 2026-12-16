@@ -14,9 +14,10 @@ on:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/node/lint@v1
+      - uses: actions/checkout@v7
+      - uses: victor-ln/ci-templates/actions/node/lint@v2
         with:
           node-version: ${{ inputs.node-version }}
           prisma: ${{ inputs.prisma }}
@@ -25,18 +26,20 @@ jobs:
   test:
     if: ${{ inputs.run_tests }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/node/test@v1
+      - uses: actions/checkout@v7
+      - uses: victor-ln/ci-templates/actions/node/test@v2
         with:
           node-version: ${{ inputs.node-version }}
           prisma: ${{ inputs.prisma }}
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/docker/build@v1
+      - uses: actions/checkout@v7
+      - uses: victor-ln/ci-templates/actions/docker/build@v2
         with:
           dockerfile: ${{ inputs.dockerfile }}
           build_args: ${{ inputs.build_args }}

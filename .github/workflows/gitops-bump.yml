@@ -1,68 +1,150 @@
 name: GitOps Bump
 
-# Atualiza o `newTag` do overlay no dtlk-gitops e abre um PR (label ci-bump) com
-# auto-merge. O guard-rail do dtlk-gitops valida e aprova. Edita SOMENTE a linha
-# `newTag:` (sed) para o diff passar no guard-rail.
 on:
   workflow_call:
     inputs:
-      project:     { type: string, required: true }
-      app:         { type: string, required: true }
-      env:         { type: string, required: true }   # dev | prod
-      new_tag:     { type: string, required: true }
-      gitops_repo: { type: string, default: "Datawake-tec/dtlk-gitops" }
+      project:       { type: string, required: true }
+      app:           { type: string, required: true }
+      env:           { type: string, required: true }   # dev | prod
+      new_tag:       { type: string, required: true }
+      gitops_repo:   { type: string, default: "victor-ln/gitops-manifests" }
+      gitops_branch: { type: string, default: "main" }
+      app_id:
+        description: "ID do GitHub App que commita e abre o PR no repo de GitOps"
+        type: string
+        required: true
     secrets:
-      GITOPS_TOKEN:
-        description: "Fine-grained PAT (bot A): contents:write + pull-requests:write no dtlk-gitops"
+      APP_PRIVATE_KEY:
+        description: "Chave privada do GitHub App de app_id"
         required: true
 
 jobs:
   bump:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.gitops_repo }}
-          token: ${{ secrets.GITOPS_TOKEN }}
-          path: gitops
-      - name: Bump newTag e abrir PR
+      - name: Split GitOps repository owner and name
+        id: repo
         env:
-          GH_TOKEN: ${{ secrets.GITOPS_TOKEN }}
+          GITOPS_REPO: ${{ inputs.gitops_repo }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$GITOPS_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::gitops_repo precisa ser dono/nome: '$GITOPS_REPO'"; exit 1
+          fi
+          echo "owner=${GITOPS_REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${GITOPS_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate GitHub App token
+        uses: actions/create-github-app-token@v3
+        id: token
+        with:
+          app-id: ${{ inputs.app_id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.repo.outputs.owner }}
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Commit newTag through the API
+        id: commit
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GITOPS_REPO: ${{ inputs.gitops_repo }}
+          GITOPS_BRANCH: ${{ inputs.gitops_branch }}
           PROJECT: ${{ inputs.project }}
           APP: ${{ inputs.app }}
           ENVIRONMENT: ${{ inputs.env }}
           NEW_TAG: ${{ inputs.new_tag }}
         run: |
           set -euo pipefail
+          if ! [[ "$NEW_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Tag de imagem inválida: '$NEW_TAG'"; exit 1
+          fi
+
           overlay="projects/${PROJECT}/${APP}/overlays/${ENVIRONMENT}/kustomization.yaml"
-          cd gitops
-          [ -f "$overlay" ] || { echo "::error::Overlay inexistente: $overlay"; exit 1; }
-
-          # Edita exclusivamente a linha `newTag:` (uma por overlay).
-          sed -i -E "s|^([[:space:]]*newTag:[[:space:]]*).*$|\1${NEW_TAG}|" "$overlay"
-          if git diff --quiet -- "$overlay"; then
-            echo "Sem mudança: ${ENVIRONMENT} já está em ${NEW_TAG}."; exit 0
-          fi
-
           branch="bump/${APP}-${ENVIRONMENT}-${NEW_TAG}"
-          git config user.name "datawake-ci-bot"
-          git config user.email "ci-bot@datawake.cloud"
-          git checkout -b "$branch"
-          git commit -am "chore(${APP}): bump ${ENVIRONMENT} image to ${NEW_TAG}"
-          git push -u origin "$branch" --force
+          work="$RUNNER_TEMP/bump"
+          mkdir -p "$work"
 
-          gh auth status
-          gh label create ci-bump \
-            --description "PR automático de bump de imagem" \
-            --color 0E8A16 \
-            || true
-
-          pr_url="$(gh pr list --base main --head "$branch" --state all --json url --jq '.[0].url')"
-          if [ -z "$pr_url" ]; then
-            pr_url="$(gh pr create --base main --head "$branch" --label ci-bump \
-              --title "chore(${APP}): bump ${ENVIRONMENT} -> ${NEW_TAG}" \
-              --body "Bump automático de imagem (somente newTag). Validado e auto-aprovado pelo guard-rail.")"
+          base_oid="$(gh api "repos/${GITOPS_REPO}/git/ref/heads/${GITOPS_BRANCH}" --jq .object.sha)"
+          if ! gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/${GITOPS_REPO}/contents/${overlay}?ref=${base_oid}" > "$work/current.yaml"; then
+            echo "::error::Overlay inexistente: ${overlay}"; exit 1
           fi
 
-          echo "PR: $pr_url"
-          gh pr merge "$pr_url" --auto --squash
+          sed -E "s|^([[:space:]]*newTag:[[:space:]]*).*$|\1${NEW_TAG}|" "$work/current.yaml" > "$work/updated.yaml"
+          if cmp -s "$work/current.yaml" "$work/updated.yaml"; then
+            echo "Sem mudança: ${ENVIRONMENT} já está em ${NEW_TAG}."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if gh api "repos/${GITOPS_REPO}/git/ref/heads/${branch}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITOPS_REPO}/git/refs/heads/${branch}" \
+              -f sha="$base_oid" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GITOPS_REPO}/git/refs" \
+              -f ref="refs/heads/${branch}" -f sha="$base_oid" >/dev/null
+          fi
+
+          jq -n \
+            --arg repo "$GITOPS_REPO" \
+            --arg branch "$branch" \
+            --arg oid "$base_oid" \
+            --arg path "$overlay" \
+            --arg contents "$(base64 -w0 "$work/updated.yaml")" \
+            --arg headline "chore(${APP}): bump ${ENVIRONMENT} image to ${NEW_TAG}" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }",
+              variables: {
+                input: {
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                  expectedHeadOid: $oid,
+                  message: {headline: $headline},
+                  fileChanges: {additions: [{path: $path, contents: $contents}]}
+                }
+              }
+            }' > "$work/commit.json"
+          commit_url="$(gh api graphql --input "$work/commit.json" --jq .data.createCommitOnBranch.commit.url)"
+          echo "Commit: ${commit_url}"
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Open PR and enable auto-merge
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GITOPS_REPO: ${{ inputs.gitops_repo }}
+          GITOPS_BRANCH: ${{ inputs.gitops_branch }}
+          APP: ${{ inputs.app }}
+          ENVIRONMENT: ${{ inputs.env }}
+          NEW_TAG: ${{ inputs.new_tag }}
+          BRANCH: ${{ steps.commit.outputs.branch }}
+        run: |
+          set -euo pipefail
+          pr_url="$(gh pr list --repo "$GITOPS_REPO" --base "$GITOPS_BRANCH" --head "$BRANCH" \
+            --state open --json url --jq '.[0].url // empty')"
+          if [ -z "$pr_url" ]; then
+            gh label create ci-bump --repo "$GITOPS_REPO" \
+              --description "PR automático de bump de imagem" --color 0E8A16 >/dev/null 2>&1 || true
+            pr_url="$(gh pr create --repo "$GITOPS_REPO" --base "$GITOPS_BRANCH" --head "$BRANCH" \
+              --label ci-bump \
+              --title "chore(${APP}): bump ${ENVIRONMENT} -> ${NEW_TAG}" \
+              --body "Bump automático de imagem (somente newTag). Validado e aprovado pelo guarda do repositório.")"
+          fi
+          echo "PR: ${pr_url}"
+          echo "::notice::PR de bump: ${pr_url}"
+
+          pr_id="$(gh pr view "$pr_url" --repo "$GITOPS_REPO" --json id --jq .id)"
+          jq -n --arg id "$pr_id" '{
+            query: "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }",
+            variables: {id: $id}
+          }' > "$RUNNER_TEMP/automerge.json"
+          if ! gh api graphql --input "$RUNNER_TEMP/automerge.json" >/dev/null; then
+            echo "::error::Não foi possível ligar o auto-merge em ${pr_url}. A branch ${GITOPS_BRANCH} precisa exigir aprovação e o check do guarda; o PR fica aberto."
+            exit 1
+          fi
+          echo "Auto-merge (squash) ligado."
