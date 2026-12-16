@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       dotnet-version: { type: string,  default: "5.0.x" }
-      solution:       { type: string,  default: "" }       # ex.: Simjob.Framework.sln
+      solution:       { type: string,  default: "" }
       test_filter:    { type: string,  default: "" }       # ex.: Category=Unit (quando houver [Trait])
       run_format:     { type: boolean, default: true }     # gate de formatação (dotnet-format)
       dockerfile:     { type: string,  default: "Dockerfile" }
@@ -15,9 +15,10 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/dotnet/test@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/dotnet/test@ab21674842ed50961587b07349dc320e6f08163e
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
           solution: ${{ inputs.solution }}
@@ -26,18 +27,20 @@ jobs:
   format:
     if: ${{ inputs.run_format }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/dotnet/format@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/dotnet/format@ab21674842ed50961587b07349dc320e6f08163e
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
           solution: ${{ inputs.solution }}
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/docker/build@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/docker/build@ab21674842ed50961587b07349dc320e6f08163e
         with:
           dockerfile: ${{ inputs.dockerfile }}
           build_args: ${{ inputs.build_args }}

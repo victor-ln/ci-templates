@@ -1,10 +1,7 @@
-# dtlk-ci-templates
+# ci-templates
 
-CI/CD **reutilizável** da Datawake: *reusable workflows* (`workflow_call`) + *composite actions* por stack,
-consumidos por qualquer repo da organização.
-
-> Repo privado: habilitar **Settings → Actions → General → Access → "Accessible from repositories owned by
-> Datawake-tec"** para os outros repos poderem usar.
+CI/CD **reutilizável** do laboratório: *reusable workflows* (`workflow_call`) + *composite actions* por stack,
+consumidos pelos repositórios de aplicação.
 
 ## Estrutura
 
@@ -18,13 +15,15 @@ reais** sob `actions/<stack>/` (composite actions).
   ci-node.yml             # lint + test + docker build (vite/next/express)
   ci-python.yml           # ruff+bandit + pytest + docker build (fastapi)
   ci-docker.yml           # só docker build (repos docker-only)
-  build-push.yml          # build + push no Harbor
-  promote.yml             # re-tag do digest (build-once + promote)
-  release.yml             # semantic-release (.releaserc padronizado aqui)
-  gitops-bump.yml         # bump do newTag no dtlk-gitops via PR auto-aprovado
+  release.yml             # semantic-release → tag vX.Y.Z + GitHub Release; expõe a versão
+  build-push.yml          # build + push da imagem no registry
+  promote.yml             # re-tag de uma versão já publicada como latest (sem rebuild)
+  gitops-bump.yml         # bump do newTag no repo de GitOps, via GitHub App, com PR em auto-merge
 actions/                  # composite actions — PASTAS reais por stack
   dotnet/{test,format}/   node/{lint,test}/   python/{lint,test}/   docker/build/
 ```
+
+Toda action de terceiro é fixada pelo SHA do commit, e todo job tem `timeout-minutes`.
 
 ## Gates de qualidade (PR) — por stack
 
@@ -40,96 +39,116 @@ nem precisa de secret.
 
 ## CD / GitOps
 
-| Workflow | Faz | Inputs | Secrets |
-|---|---|---|---|
-| `build-push.yml` | build + push no Harbor (tags via metadata-action) | `project`, `app`, `tags`, `version` | `HARBOR_USERNAME`, `HARBOR_PASSWORD` |
-| `promote.yml` | re-tag do digest (`HEAD^2`) → `vX.Y.Z`+`latest` (+ fallback rebuild). Output: `version` | `project`, `app` | `HARBOR_USERNAME`, `HARBOR_PASSWORD` |
-| `release.yml` | semantic-release no repo chamador → tag `vX.Y.Z` (`.releaserc` **padronizado aqui**) | `release_branches` (`["main"]`) | `SEMANTIC_RELEASE_TOKEN` |
-| `gitops-bump.yml` | atualiza `newTag` no `dtlk-gitops` e abre PR auto-aprovado | `project`, `app`, `env`, `new_tag` | `GITOPS_TOKEN` |
+| Workflow | Faz | Inputs | Secrets | Outputs |
+|---|---|---|---|---|
+| `release.yml` | semantic-release no repo chamador → tag `vX.Y.Z` + GitHub Release. Usa o `GITHUB_TOKEN` (`contents: write`); não commita na branch, não comenta nem rotula issues/PRs | `release_branches` (`["main"]`) | — | `published` (`true`/`false`), `version` (`X.Y.Z`) |
+| `build-push.yml` | build + push (tags via metadata-action) | `registry` (`docker.io`), `project`, `app`, `tags`, `version` | `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` | `digest` |
+| `promote.yml` | confere que `<imagem>:<version>` existe e re-tageia o mesmo digest como `latest`; falha se a imagem não existe (não rebuilda) | `registry` (`docker.io`), `project`, `app`, `version` | `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` | `version` |
+| `gitops-bump.yml` | troca o `newTag` de `projects/<project>/<app>/overlays/<env>/kustomization.yaml`, abre PR com a label `ci-bump` e liga o auto-merge (squash) | `project`, `app`, `env`, `new_tag`, `gitops_repo` (`dono/nome`), `gitops_branch` (`main`), `app_id` | `APP_PRIVATE_KEY` | — |
+
+### Como o `gitops-bump` age
+
+- Gera um token do GitHub App (`app_id` + `APP_PRIVATE_KEY`) restrito ao repo de GitOps, com `contents` e
+  `pull_requests` de escrita. Nenhum token pessoal entra no fluxo.
+- Cria a branch `bump/<app>-<env>-<tag>` a partir da ponta de `gitops_branch` e commita pela mutation GraphQL
+  `createCommitOnBranch`: o commit sai com o bot do app como autor e assinado pelo GitHub ("Verified").
+- Altera só a linha `newTag:` do overlay, para o diff passar no guarda do repo de GitOps.
+- Liga o auto-merge pela mutation `enablePullRequestAutoMerge`, que nunca mescla na hora: se a branch de destino
+  não exige aprovação e check, o auto-merge não liga, o job falha e o PR fica aberto. Quem aprova é o guarda do
+  repo de GitOps, com outro GitHub App.
+- O app precisa estar instalado no repo de GitOps e o repo precisa ter o auto-merge habilitado.
 
 ## Consumo — gate de PR (exemplos)
 
 ```yaml
-# .NET (ex.: frm-api-dotnet) — .github/workflows/ci.yml
-on: { pull_request: { branches: [develop, release, main] } }
 jobs:
   ci:
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/ci-dotnet.yml@v1
-    with: { solution: Simjob.Framework.sln, dotnet-version: "5.0.x", run_format: false }
+    uses: victor-ln/ci-templates/.github/workflows/ci-python.yml@<sha>
 ```
 
 ```yaml
-# Node (express com Prisma+testes)
 jobs:
   ci:
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/ci-node.yml@v1
-    with: { prisma: true }
-# Vite/Next (sem suíte de testes, com build-arg)
-#   uses: .../ci-node.yml@v1
-#   with: { run_tests: false, build_args: "VITE_API_URL=https://staging-api.datawake.cloud" }
+    uses: victor-ln/ci-templates/.github/workflows/ci-node.yml@<sha>
+    with: { run_tests: false, build_args: "VITE_API_URL=https://api.example.test" }
 ```
 
-```yaml
-# Python (FastAPI)
-jobs:
-  ci:
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/ci-python.yml@v1
-```
+## Consumo — CD num workflow só (release → build → bump)
 
-## Consumo — CD GitFlow (build-once + promote)
+O build e o bump são jobs seguintes do mesmo workflow, ligados por `needs`. Por isso o `GITHUB_TOKEN` basta
+para o release: nada depende de a tag disparar outro workflow. A promoção para prod é um disparo manual com a
+versão.
 
 ```yaml
-# deploy-dev.yml — push em `release` (validação) → :sha-<7> → bump overlay dev
-on: { push: { branches: [release] } }
-jobs:
-  vars:
-    runs-on: ubuntu-latest
-    outputs: { sha7: "${{ steps.s.outputs.sha7 }}" }
-    steps:
-      - id: s
-        run: echo "sha7=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
-  build:
-    needs: vars
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/build-push.yml@v1
-    with:
-      project: dw-framework
-      app: frm-api-dotnet
-      tags: |
-        type=raw,value=sha-${{ needs.vars.outputs.sha7 }}
-      version: 0.0.0-dev.${{ github.run_number }}
-    secrets: inherit
-  bump:
-    needs: [vars, build]
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/gitops-bump.yml@v1
-    with: { project: dw-framework, app: frm-api-dotnet, env: dev, new_tag: "sha-${{ needs.vars.outputs.sha7 }}" }
-    secrets: inherit
-```
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+    inputs:
+      version: { type: string, required: true }
 
-```yaml
-# release.yml — push em `main` → tag vX.Y.Z
-on: { push: { branches: [main] } }
+permissions: {}
+
 jobs:
   release:
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/release.yml@v1
-    secrets: inherit
+    if: github.event_name == 'push'
+    permissions: { contents: write }
+    uses: victor-ln/ci-templates/.github/workflows/release.yml@<sha>
 
-# promote-prod.yml — tag v* → promote do digest + bump overlay prod
-on: { push: { tags: ["v*"] } }
-jobs:
+  build:
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    permissions: { contents: read }
+    uses: victor-ln/ci-templates/.github/workflows/build-push.yml@<sha>
+    with:
+      project: <namespace>
+      app: <app>
+      tags: type=raw,value=${{ needs.release.outputs.version }}
+      version: ${{ needs.release.outputs.version }}
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USER }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+
+  deploy-dev:
+    needs: [release, build]
+    permissions: {}
+    uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@<sha>
+    with:
+      project: <project>
+      app: <app>
+      env: dev
+      new_tag: ${{ needs.release.outputs.version }}
+      gitops_repo: <dono>/<repo-gitops>
+      app_id: ${{ vars.CI_BOT_APP_ID }}
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.CI_BOT_PRIVATE_KEY }}
+
   promote:
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/promote.yml@v1
-    with: { project: dw-framework, app: frm-api-dotnet }
-    secrets: inherit
-  bump:
+    if: github.event_name == 'workflow_dispatch'
+    permissions: {}
+    uses: victor-ln/ci-templates/.github/workflows/promote.yml@<sha>
+    with: { project: <namespace>, app: <app>, version: "${{ inputs.version }}" }
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USER }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+
+  deploy-prod:
     needs: promote
-    uses: Datawake-tec/dtlk-ci-templates/.github/workflows/gitops-bump.yml@v1
-    with: { project: dw-framework, app: frm-api-dotnet, env: prod, new_tag: "${{ needs.promote.outputs.version }}" }
-    secrets: inherit
+    permissions: {}
+    uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@<sha>
+    with:
+      project: <project>
+      app: <app>
+      env: prod
+      new_tag: ${{ needs.promote.outputs.version }}
+      gitops_repo: <dono>/<repo-gitops>
+      app_id: ${{ vars.CI_BOT_APP_ID }}
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.CI_BOT_PRIVATE_KEY }}
 ```
 
-Repos **feat→prod** (sem `release`): pulam o `deploy-dev`; o build+bump de prod sai do `promote-prod`
-(ou de um `build-push`+`gitops-bump` direto no overlay `prod`).
+Os segredos vão por nome, não por `secrets: inherit`: cada workflow recebe só o que usa.
 
 ## Versionamento
 
-Pin por tag: `@v1`. Ao mudar contrato, criar `v2` (e mover a tag `v1` para patches retrocompatíveis).
+Os chamadores fixam o workflow pelo SHA de um commit da `main` (`@<sha>`). A tag `v1` continua no contrato
+antigo (tokens pessoais) e não é movida.

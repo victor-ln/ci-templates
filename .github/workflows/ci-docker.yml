@@ -11,9 +11,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/docker/build@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/docker/build@ab21674842ed50961587b07349dc320e6f08163e
         with:
           context: ${{ inputs.context }}
           dockerfile: ${{ inputs.dockerfile }}

@@ -16,9 +16,10 @@ on:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/python/lint@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/python/lint@ab21674842ed50961587b07349dc320e6f08163e
         with:
           python-version: ${{ inputs.python-version }}
           extras: ${{ inputs.extras }}
@@ -28,9 +29,10 @@ jobs:
   test:
     if: ${{ inputs.run_tests }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/python/test@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/python/test@ab21674842ed50961587b07349dc320e6f08163e
         with:
           python-version: ${{ inputs.python-version }}
           extras: ${{ inputs.extras }}
@@ -39,9 +41,10 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Datawake-tec/dtlk-ci-templates/actions/docker/build@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: victor-ln/ci-templates/actions/docker/build@ab21674842ed50961587b07349dc320e6f08163e
         with:
           dockerfile: ${{ inputs.dockerfile }}
           build_args: ${{ inputs.build_args }}
