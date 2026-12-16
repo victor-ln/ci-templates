@@ -1,0 +1,231 @@
+name: API contract
+
+on:
+  workflow_call:
+    inputs:
+      spec-path:
+        description: "Spec OpenAPI versionada, relativa à raiz do repositório"
+        type: string
+        default: openapi.json
+      fail-on:
+        description: "Menor severidade do oasdiff que reprova o PR: ERR, WARN ou INFO"
+        type: string
+        default: ERR
+      base-spec-command:
+        description: "Comando que imprime no stdout a spec da base, rodado num checkout da base; só é usado quando a base não versiona spec-path"
+        type: string
+        default: ""
+      export-command:
+        description: "Comando que regenera spec-path a partir do código; liga o job que confere se a spec está em dia"
+        type: string
+        default: ""
+      start-command:
+        description: "Comando que sobe a API; junto com health-url, liga o job do Schemathesis"
+        type: string
+        default: ""
+      health-url:
+        description: "URL que responde 2xx quando a API está no ar"
+        type: string
+        default: ""
+      base-url:
+        description: "URL base que o Schemathesis chama; vazio usa esquema, host e porta de health-url"
+        type: string
+        default: ""
+      runtime:
+        description: "Runtime dos comandos acima; aceita só python-uv"
+        type: string
+        default: ""
+      uv-version:
+        description: "Versão do uv quando runtime é python-uv"
+        type: string
+        default: "0.8.22"
+
+permissions:
+  contents: read
+
+env:
+  SCHEMATHESIS_VERSION: "4.36.2"
+
+jobs:
+  spec-up-to-date:
+    name: "spec: ${{ inputs.spec-path }} up to date with the code"
+    if: inputs.export-command != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Reject an unsupported runtime
+        if: inputs.runtime != 'python-uv'
+        env:
+          RUNTIME: ${{ inputs.runtime }}
+        run: |
+          echo "::error::runtime must be python-uv to run export-command (got '$RUNTIME')."
+          exit 1
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ inputs.uv-version }}
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Regenerate the spec from the code
+        env:
+          EXPORT_COMMAND: ${{ inputs.export-command }}
+        run: eval "$EXPORT_COMMAND"
+
+      - name: Compare with the committed spec
+        env:
+          SPEC_PATH: ${{ inputs.spec-path }}
+          EXPORT_COMMAND: ${{ inputs.export-command }}
+        run: |
+          if ! git ls-files --error-unmatch -- "$SPEC_PATH" > /dev/null 2>&1; then
+            echo "::error file=$SPEC_PATH::$SPEC_PATH is not committed. Run '$EXPORT_COMMAND' and commit the result."
+            exit 1
+          fi
+          if ! git --no-pager diff --exit-code -- "$SPEC_PATH"; then
+            echo "::error file=$SPEC_PATH::$SPEC_PATH does not match the code. Run '$EXPORT_COMMAND' and commit the result."
+            exit 1
+          fi
+          echo "$SPEC_PATH matches the code."
+
+  oasdiff:
+    name: "oasdiff: no breaking changes"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Locate the base spec
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SPEC_PATH: ${{ inputs.spec-path }}
+          BASE_SPEC_COMMAND: ${{ inputs.base-spec-command }}
+        run: |
+          if [ -z "$BASE_SHA" ]; then
+            echo "::error::This job compares against the pull request base, so it runs only on pull_request events."
+            exit 1
+          fi
+          if git cat-file -e "$BASE_SHA:$SPEC_PATH" 2>/dev/null; then
+            echo "spec=$BASE_SHA:$SPEC_PATH" >> "$GITHUB_OUTPUT"
+          elif [ -n "$BASE_SPEC_COMMAND" ]; then
+            echo "::notice::The base does not commit $SPEC_PATH; base-spec-command generates it."
+            echo "spec=.api-contract-base/$(basename "$SPEC_PATH")" >> "$GITHUB_OUTPUT"
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The base does not commit $SPEC_PATH and base-spec-command is empty, so there is no contract to compare against."
+          fi
+
+      - name: Reject an unsupported runtime
+        if: steps.base.outputs.generate == 'true' && inputs.runtime != 'python-uv'
+        env:
+          RUNTIME: ${{ inputs.runtime }}
+        run: |
+          echo "::error::runtime must be python-uv to run base-spec-command (got '$RUNTIME')."
+          exit 1
+
+      - if: steps.base.outputs.generate == 'true'
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ inputs.uv-version }}
+
+      - name: Generate the base spec from its code
+        if: steps.base.outputs.generate == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SPEC: ${{ steps.base.outputs.spec }}
+          BASE_SPEC_COMMAND: ${{ inputs.base-spec-command }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          mkdir -p "$(dirname "$BASE_SPEC")"
+          (cd "$RUNNER_TEMP/base" && eval "$BASE_SPEC_COMMAND") > "$BASE_SPEC"
+
+      - name: List the API changes
+        id: changelog
+        if: steps.base.outputs.spec != ''
+        uses: oasdiff/oasdiff-action/changelog@v0
+        with:
+          base: ${{ steps.base.outputs.spec }}
+          revision: ${{ inputs.spec-path }}
+          format: markdown
+          review: "false"
+          github-token: ""
+
+      - name: Write the changelog to the job summary
+        if: steps.changelog.outcome == 'success'
+        env:
+          CHANGELOG: ${{ steps.changelog.outputs.changelog }}
+        run: printf '%s\n' "$CHANGELOG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on breaking changes (${{ inputs.fail-on }} level)
+        if: steps.base.outputs.spec != ''
+        uses: oasdiff/oasdiff-action/breaking@v0
+        with:
+          base: ${{ steps.base.outputs.spec }}
+          revision: ${{ inputs.spec-path }}
+          fail-on: ${{ inputs.fail-on }}
+          review: "false"
+          github-token: ""
+
+  schemathesis:
+    name: "schemathesis: API conforms to the spec"
+    if: inputs.start-command != '' && inputs.health-url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Reject an unsupported runtime
+        if: inputs.runtime != 'python-uv'
+        env:
+          RUNTIME: ${{ inputs.runtime }}
+        run: |
+          echo "::error::runtime must be python-uv to run start-command (got '$RUNTIME')."
+          exit 1
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ inputs.uv-version }}
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Start the API
+        id: api
+        env:
+          START_COMMAND: ${{ inputs.start-command }}
+          HEALTH_URL: ${{ inputs.health-url }}
+          BASE_URL: ${{ inputs.base-url }}
+        run: |
+          authority="${HEALTH_URL#*://}"
+          echo "url=${BASE_URL:-${HEALTH_URL%%://*}://${authority%%/*}}" >> "$GITHUB_OUTPUT"
+          nohup bash -c "$START_COMMAND" > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null "$HEALTH_URL"; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::The API did not answer at $HEALTH_URL within 60 seconds."
+          cat "$RUNNER_TEMP/api.log"
+          exit 1
+
+      - name: Test the API against the spec
+        uses: schemathesis/action@v3
+        with:
+          schema: ${{ inputs.spec-path }}
+          base-url: ${{ steps.api.outputs.url }}
+          checks: all
+          version: ${{ env.SCHEMATHESIS_VERSION }}
+          coverage: "false"
+
+      - name: API log
+        if: failure() && steps.api.outcome != 'skipped'
+        run: cat "$RUNNER_TEMP/api.log"
