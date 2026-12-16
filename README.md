@@ -94,7 +94,7 @@ jobs:
     permissions: { contents: write }
     uses: victor-ln/ci-templates/.github/workflows/release.yml@<sha>
 
-  build:
+  build-image:
     needs: release
     if: needs.release.outputs.published == 'true'
     permissions: { contents: read }
@@ -109,7 +109,7 @@ jobs:
       REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
 
   deploy-dev:
-    needs: [release, build]
+    needs: [release, build-image]
     permissions: {}
     uses: victor-ln/ci-templates/.github/workflows/gitops-bump.yml@<sha>
     with:

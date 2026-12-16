@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
-      - name: Escrever .releaserc padrão
+      - name: Write default .releaserc
         env:
           RELEASE_BRANCHES: ${{ inputs.release_branches }}
         run: |
@@ -56,7 +56,7 @@ jobs:
             ]
           }' > .releaserc.json
           cat .releaserc.json
-      - name: semantic-release
+      - name: Run semantic-release
         id: semantic
         env:
           GITHUB_TOKEN: ${{ github.token }}

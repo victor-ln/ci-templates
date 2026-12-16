@@ -25,9 +25,10 @@ jobs:
     env:
       IMAGE: ${{ inputs.registry }}/${{ inputs.project }}/${{ inputs.app }}
     outputs:
-      version: ${{ steps.v.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - id: v
+      - name: Validate version
+        id: version
         env:
           VERSION: ${{ inputs.version }}
         run: |
@@ -42,9 +43,9 @@ jobs:
           registry: ${{ inputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
-      - name: Promover o mesmo digest para latest
+      - name: Promote same digest to latest
         env:
-          VERSION: ${{ steps.v.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           if ! docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then

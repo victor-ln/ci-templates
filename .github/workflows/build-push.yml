@@ -13,10 +13,10 @@ on:
       REGISTRY_PASSWORD: { required: true }
     outputs:
       digest:
-        value: ${{ jobs.build.outputs.digest }}
+        value: ${{ jobs.build-image.outputs.digest }}
 
 jobs:
-  build:
+  build-image:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
