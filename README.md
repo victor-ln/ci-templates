@@ -18,6 +18,7 @@ reais** sob `actions/<stack>/` (composite actions).
   ci-node.yml             # lint + test + docker build (vite/next/express)
   ci-python.yml           # ruff+bandit + pytest + docker build (fastapi)
   ci-docker.yml           # só docker build (repos docker-only)
+  api-contract.yml        # contrato OpenAPI: oasdiff + spec em dia + Schemathesis
   build-push.yml          # build + push no Harbor
   promote.yml             # re-tag do digest (build-once + promote)
   release.yml             # semantic-release (.releaserc padronizado aqui)
@@ -37,6 +38,45 @@ actions/                  # composite actions — PASTAS reais por stack
 
 Cada job faz checkout do repo **chamador** e usa as composite actions de `actions/<stack>/`. Nenhum gate dá push
 nem precisa de secret.
+
+## Contrato de API (PR)
+
+`api-contract.yml` compara a spec OpenAPI versionada do PR com a da base e testa a API contra ela. Cada job liga
+conforme as entradas:
+
+| Job | Liga quando | Faz |
+|---|---|---|
+| `oasdiff: no breaking changes` | sempre (só em `pull_request`) | `oasdiff/oasdiff-action` `changelog` (resumo do job) e `breaking` com `fail-on`. A spec da base vem do git (`<sha da base>:<spec-path>`); se a base não a versiona, sai de `base-spec-command` (stdout, rodado num checkout da base); sem esse comando, o job só avisa. Serve para qualquer linguagem |
+| `spec: <spec-path> up to date with the code` | `export-command` informado | roda o comando e reprova se `spec-path` difere do commitado (`git diff --exit-code`) |
+| `schemathesis: API conforms to the spec` | `start-command` e `health-url` informados | sobe a API, espera `health-url` responder e roda `schemathesis/action` com `--checks all` contra `base-url` |
+
+| Input | Padrão | Uso |
+|---|---|---|
+| `spec-path` | `openapi.json` | spec versionada |
+| `fail-on` | `ERR` | severidade do oasdiff que reprova (`ERR`, `WARN`, `INFO`) |
+| `base-spec-command` | — | imprime a spec da base quando ela não a versiona |
+| `export-command` | — | regenera `spec-path` a partir do código |
+| `start-command` / `health-url` | — | sobem a API e dizem quando ela está no ar |
+| `base-url` | esquema, host e porta de `health-url` | URL que o Schemathesis chama |
+| `runtime` | — | obrigatório quando há comando; só `python-uv` (setup-uv + `uv sync --locked`) |
+| `uv-version` | `0.8.22` | versão do uv |
+
+As versões das ferramentas ficam no template: o oasdiff vem da imagem que a `oasdiff-action` fixada constrói, e o
+Schemathesis vai na entrada `version` da `schemathesis/action`. As actions do oasdiff rodam com `review: false`:
+nenhuma spec sai do CI e nenhum comentário é postado.
+
+```yaml
+on: { pull_request: {} }
+permissions: { contents: read }
+jobs:
+  contract:
+    uses: victor-ln/ci-templates/.github/workflows/api-contract.yml@<sha>
+    with:
+      runtime: python-uv
+      export-command: uv run --locked python -m app.export_openapi
+      start-command: uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
+      health-url: http://127.0.0.1:8000/health
+```
 
 ## CD / GitOps
 
